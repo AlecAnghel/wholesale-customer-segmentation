@@ -74,3 +74,19 @@ def prepare(df, method="log"):
         return standardize(mix)
 
     raise ValueError(f"Unknown method: {method!r}. Use 'raw', 'log', or 'mix'.")
+
+
+def find_outliers(df, min_flags=2):
+    """
+    Return the row labels of customers who are outliers in at least `min_flags`
+    spending categories, using the box-plot rule on the log scale.
+
+    This is the same rule as in 01_eda.ipynb: a value is an outlier if it is more
+    than 1.5 * IQR below the first quartile or above the third quartile.
+    """
+    log_spend = np.log(df[SPENDING_COLS])
+    q1 = log_spend.quantile(0.25)
+    q3 = log_spend.quantile(0.75)
+    iqr = q3 - q1
+    is_outlier = (log_spend < q1 - 1.5 * iqr) | (log_spend > q3 + 1.5 * iqr)
+    return df.index[is_outlier.sum(axis=1) >= min_flags].tolist()
