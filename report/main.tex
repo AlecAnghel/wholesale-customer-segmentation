@@ -1,0 +1,404 @@
+\documentclass[11pt]{article}
+
+% ---------- Packages ----------
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+% Figures live in a folder called "figures" (upload it to Overleaf next to this file).
+\graphicspath{{figures/}{../figures/}}
+
+% Gray placeholder text for paragraphs still to be written. Delete each one when done.
+\newcommand{\draft}[1]{\textcolor{gray}{\textit{[#1]}}}
+
+\title{Customer Purchasing Patterns:\\ PCA and $k$-means Clustering of Wholesale Customers}
+\author{Alec Anghel \\ MATH 316: Foundations of Data Science, Fall 2026}
+\date{December 16, 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\draft{Write last. 4--5 sentences: the question, the data, the methods (log transform, PCA, $k$-means with a shuffled-data baseline), the main finding (two well-supported groups that match the sales channel 86\% of the time; a weaker third group), and the main caveat (the groups are regions of one continuous cloud, and results depend on preprocessing).}
+\end{abstract}
+
+% =====================================================================
+\section{Introduction, Data, and Exploratory Analysis}
+% =====================================================================
+
+\subsection{Motivation and question}
+\draft{Why a wholesale distributor would want to group its customers (targeted offers, stocking, delivery planning). State the question: do customers form meaningful groups based on what they spend, how many, what are they like, and do the groups survive changes in preprocessing? One sentence on the approach.}
+
+\subsection{The dataset}
+\draft{UCI Wholesale Customers: 440 clients of one wholesale distributor in Portugal. Six spending variables = annual spending in monetary units (m.u.) on Fresh, Milk, Grocery, Frozen, Detergents\_Paper, Delicassen. Two label variables: Channel (298 HoReCa = hotels/restaurants/caf\'es, 142 Retail) and Region (77 Lisbon, 47 Oporto, 316 Other). Say clearly that Channel and Region are categorical labels, are \emph{not} used as features, and are only used afterwards to interpret clusters. No missing values, no duplicates, smallest value is 3 (no zeros).}
+
+\subsection{Exploratory data analysis}
+
+\paragraph{Skewness.}
+\draft{Spending is strongly right-skewed: mean well above the median, a few very large customers. Point to Table~\ref{tab:summary} and Figure~\ref{fig:hist}. Define skewness:}
+\begin{equation}
+g = \frac{\frac{1}{m}\sum_{i=1}^{m}(x_i-\bar{x})^3}{\left(\frac{1}{m}\sum_{i=1}^{m}(x_i-\bar{x})^2\right)^{3/2}},
+\end{equation}
+\draft{(note in one line that the reported values use the standard bias-adjusted version of $g$). $g=0$ for symmetric data, $g>0$ means a long right tail.}
+
+\begin{table}[H]
+\centering
+\caption{Summary of the six spending variables (monetary units). Skewness is shown before and after taking logs.}
+\label{tab:summary}
+\begin{tabular}{lrrrrr}
+\toprule
+Category & Mean & Median & Max & Skew (raw) & Skew (log) \\
+\midrule
+Fresh            & 12{,}000 & 8{,}504 & 112{,}151 & 2.56  & $-1.63$ \\
+Milk             & 5{,}796  & 3{,}627 & 73{,}498  & 4.05  & $-0.23$ \\
+Grocery          & 7{,}951  & 4{,}756 & 92{,}780  & 3.59  & $-0.74$ \\
+Frozen           & 3{,}072  & 1{,}526 & 60{,}869  & 5.91  & $-0.36$ \\
+Detergents\_Paper & 2{,}881 & 817     & 40{,}827  & 3.63  & $-0.27$ \\
+Delicassen       & 1{,}525  & 966     & 47{,}943  & 11.15 & $-1.18$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{eda_histograms_raw_vs_log.png}
+\caption{Spending per category on the raw scale (top) and after taking logs (bottom).}
+\label{fig:hist}
+\end{figure}
+
+\paragraph{Outliers.}
+\draft{Box-plot rule on the log scale: a value is an outlier if it is below $Q_1 - 1.5\,\mathrm{IQR}$ or above $Q_3 + 1.5\,\mathrm{IQR}$, where $\mathrm{IQR} = Q_3 - Q_1$. Key point: on the raw scale the outliers are huge spenders; on the log scale they are near-zero spenders (e.g.\ 3 m.u.\ on Grocery). Five customers are outliers in 2+ categories; we keep them and test their effect in Section~\ref{sec:sensitivity}.}
+
+\paragraph{Correlations.}
+\draft{Milk, Grocery and Detergents\_Paper are strongly correlated on the log scale (0.68--0.80); Fresh and Frozen form a weaker pair (0.38). This suggests PCA can compress the data. Figure~\ref{fig:corr}.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\textwidth]{eda_correlation_log.png}
+\caption{Correlation between categories, computed on log spending.}
+\label{fig:corr}
+\end{figure}
+
+\paragraph{Differences by channel.}
+\draft{Retail buys far more Grocery, Milk and especially Detergents\_Paper (median 5{,}615 vs.\ 386 m.u.); HoReCa buys more Fresh and Frozen. Retail customers are also bigger overall (median total 37{,}139 vs.\ 21{,}255 m.u.). So real group structure is likely. Figure~\ref{fig:channel}.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{eda_spending_by_channel.png}
+\caption{Log spending by channel. Channel is not used to build any model; it is shown only for interpretation.}
+\label{fig:channel}
+\end{figure}
+
+\subsection{Preprocessing}
+\label{sec:preprocessing}
+\draft{Explain why the log helps: PCA and $k$-means both use squared distances, so on the raw scale a few huge customers dominate; on the log scale doubling is the same step size everywhere. Then standardize so all six categories count equally. Define the three versions compared throughout the report:}
+
+Let $x_{ij}$ be customer $i$'s spending on category $j$, for $i = 1,\dots,m$ ($m=440$) and $j=1,\dots,n$ ($n = 6$). Standardizing a column $y_{\cdot j}$ means
+\begin{equation}
+z_{ij} = \frac{y_{ij} - \bar{y}_j}{s_j}, \qquad \bar{y}_j = \frac{1}{m}\sum_{i=1}^m y_{ij}, \qquad s_j = \sqrt{\frac{1}{m}\sum_{i=1}^m (y_{ij}-\bar{y}_j)^2}.
+\end{equation}
+The three versions differ only in what $y_{ij}$ is:
+\begin{align}
+\textbf{raw:}\quad & y_{ij} = x_{ij}, \\
+\textbf{log (main):}\quad & y_{ij} = \log x_{ij}, \\
+\textbf{mix:}\quad & y_{ij} = \log x_{ij} - \frac{1}{n}\sum_{l=1}^{n} \log x_{il}.
+\end{align}
+\draft{Explain mix in words: subtracting each customer's own average log spending removes overall size and keeps only how the budget is split (centered log-ratio transform). A small caf\'e and a big hotel with the same proportions look identical. Comparing log and mix tells us whether groups are about \emph{how much} or \emph{what} customers buy.}
+
+% =====================================================================
+\section{Principal Component Analysis}
+% =====================================================================
+
+\subsection{Method}
+\draft{One or two sentences on the goal: find the directions of greatest variation, and use them to see the 6-D data in 2-D. PCA is used for understanding and visualization only; clustering uses all six standardized features.}
+
+Let $B \in \mathbb{R}^{m \times n}$ be the centered data matrix (one row per customer) with SVD
+\begin{equation}
+B = U\Sigma V^\top, \qquad \Sigma = \mathrm{diag}(\sigma_1,\dots,\sigma_n),\quad \sigma_1 \ge \dots \ge \sigma_n \ge 0 .
+\end{equation}
+The sample covariance matrix is
+\begin{equation}
+C = \frac{1}{m-1}B^\top B = V\,\frac{\Sigma^2}{m-1}\,V^\top ,
+\end{equation}
+so the principal component directions $v_1,\dots,v_n$ are the right singular vectors of $B$, and the variance along $v_k$ is
+\begin{equation}
+\lambda_k = \frac{\sigma_k^2}{m-1}, \qquad \text{fraction explained by PC}_k = \frac{\lambda_k}{\sum_{j=1}^n \lambda_j} = \frac{\sigma_k^2}{\sum_{j=1}^n \sigma_j^2}.
+\end{equation}
+The scores (coordinates of each customer in the new system) are $T = BV = U\Sigma$. Keeping the first $k$ components is the best rank-$k$ approximation $B_k = \sum_{i=1}^{k}\sigma_i u_i v_i^\top$ (Eckart--Young), with relative error
+\begin{equation}
+\frac{\|B-B_k\|_F}{\|B\|_F} = \sqrt{\frac{\sum_{i=k+1}^{n}\sigma_i^2}{\sum_{i=1}^{n}\sigma_i^2}} .
+\end{equation}
+
+\subsection{Implementation}
+\draft{Computed directly with NumPy's SVD (\texttt{src/pca.py}); checked against scikit-learn's PCA (identical up to sign). Explain the sign convention: $v_k$ and $-v_k$ are equally valid, so we flip each so its largest loading is positive.}
+
+\subsection{Results on the main (log) version}
+
+\begin{table}[H]
+\centering
+\caption{PCA of the log-standardized data. The last column is the relative Frobenius error of keeping the first $k$ components.}
+\label{tab:pca}
+\begin{tabular}{crrrr}
+\toprule
+PC $k$ & $\lambda_k$ & Explained & Cumulative & $\|B-B_k\|_F/\|B\|_F$ \\
+\midrule
+1 & 2.645 & 0.440 & 0.440 & 0.748 \\
+2 & 1.631 & 0.271 & 0.711 & 0.537 \\
+3 & 0.647 & 0.108 & 0.819 & 0.426 \\
+4 & 0.610 & 0.101 & 0.920 & 0.282 \\
+5 & 0.295 & 0.049 & 0.969 & 0.175 \\
+6 & 0.185 & 0.031 & 1.000 & 0.000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{pca_scree.png}
+\caption{Scree plot (left) and fraction of variance explained (right).}
+\label{fig:scree}
+\end{figure}
+
+\draft{How many components: PC1 and PC2 explain 71\%, are the only ones with $\lambda_k > 1$ (i.e.\ more than one standardized variable's worth), and the scree plot flattens after PC2. Two PCs leave out 29\% of the variance (relative error 0.537, and $0.537^2 \approx 0.29$), which is why we cluster in 6-D.}
+
+\begin{table}[H]
+\centering
+\caption{Loadings of the first two principal components (log-standardized data).}
+\label{tab:loadings}
+\begin{tabular}{lrr}
+\toprule
+Category & PC1 & PC2 \\
+\midrule
+Fresh            & $-0.105$ & 0.590 \\
+Milk             & 0.542    & 0.133 \\
+Grocery          & 0.572    & $-0.006$ \\
+Frozen           & $-0.138$ & 0.590 \\
+Detergents\_Paper & 0.551   & $-0.069$ \\
+Delicassen       & 0.212    & 0.530 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\draft{Interpret: PC1 = ``packaged goods'' axis (Milk, Grocery, Detergents\_Paper), PC2 = ``fresh food'' axis (Fresh, Frozen, Delicassen). The six categories split into two nearly independent families.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{pca_biplot_log.png}
+\caption{Customers in the PC1--PC2 plane, colored by channel (not used by PCA). Arrows show loadings; circles mark the EDA outliers.}
+\label{fig:biplot}
+\end{figure}
+
+\draft{PC1 separates the channels: mean PC1 score $-0.81$ for HoReCa vs.\ $+1.69$ for Retail. The best single cut on PC1 matches the channel for 90\% of customers (baseline: 68\% if everyone is called HoReCa). The groups overlap; there is no clean gap.}
+
+\subsection{Effect of preprocessing}
+
+\begin{table}[H]
+\centering
+\caption{PCA under the three preprocessing versions. The last row is the share of customers whose channel matches the best single cut on PC1.}
+\label{tab:pca-prep}
+\begin{tabular}{lrrr}
+\toprule
+ & raw & log & mix \\
+\midrule
+PC1 explained & 0.441 & 0.440 & 0.539 \\
+PC2 explained & 0.284 & 0.271 & 0.175 \\
+PC6 explained & 0.010 & 0.031 & 0.000 \\
+Channel match on PC1 & 88\% & 90\% & 84\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{pca_preprocessing_comparison.png}
+\caption{The same customers in the first two PCs under each preprocessing version.}
+\label{fig:pca-prep}
+\end{figure}
+
+\draft{Raw: similar loadings but a few giant customers stretch the plot. Log: evenly spread, best channel separation. Mix: PC1 becomes a contrast (packaged goods $+$, Fresh/Frozen $-$); weaker channel separation because Retail customers are also bigger and mix removes size. Explain $\sigma_6 = 0$ for mix: the six transformed values sum to zero for every customer, one exact linear constraint, so rank is 5.}
+
+% =====================================================================
+\section{$k$-means Clustering}
+% =====================================================================
+
+\subsection{Method: $k$-means and Lloyd's algorithm}
+Given the prepared data $x_1,\dots,x_m \in \mathbb{R}^n$, $k$-means assigns each customer to a cluster $c(i) \in \{1,\dots,k\}$ with centroids $\mu_1,\dots,\mu_k$ to minimize the within-cluster sum of squares
+\begin{equation}
+J = \sum_{i=1}^{m} \left\| x_i - \mu_{c(i)} \right\|_2^2 .
+\end{equation}
+Lloyd's algorithm alternates two steps until no assignment changes:
+\begin{align}
+\text{Assign:}\quad & c(i) \leftarrow \arg\min_{j} \|x_i - \mu_j\|_2^2, \\
+\text{Update:}\quad & \mu_j \leftarrow \frac{1}{|C_j|}\sum_{i \in C_j} x_i, \qquad C_j = \{i : c(i) = j\}.
+\end{align}
+\draft{Show why $J$ never increases. Assign step: each term can only shrink. Update step: for a fixed set, $f(\mu) = \sum_{i\in C_j}\|x_i-\mu\|^2$ has gradient $-2\sum_{i\in C_j}(x_i-\mu)$, which is zero exactly at the mean, so the mean minimizes it. Since there are finitely many assignments and $J$ never increases, the algorithm stops, but possibly at a local minimum that depends on the starting centroids. We therefore run 50 random starts (initial centroids = $k$ random customers) and keep the smallest $J$. Implementation is our own NumPy code (\texttt{src/clustering.py}), tested on synthetic blobs.}
+
+\subsection{Choosing $k$: comparison with structureless data}
+With $k=1$ the centroid is the overall mean, so $J(1)$ is the total sum of squares. We measure
+\begin{equation}
+\text{fraction explained by } k \text{ clusters} = 1 - \frac{J(k)}{J(1)} ,
+\end{equation}
+which always increases with $k$. \draft{Explain the baseline: shuffle each column independently (20 times). This keeps every column's values, spread and skew but destroys the relationships between columns, so the shuffled data has no real groups. Compare what each \emph{added} cluster explains on real vs.\ shuffled data.}
+
+\begin{table}[H]
+\centering
+\caption{Fraction of the total sum of squares explained by $k$ clusters, and the extra amount gained by going from $k-1$ to $k$ clusters. Shuffled values are averages over 20 shuffles.}
+\label{tab:shuffle}
+\begin{tabular}{crrrr}
+\toprule
+ & \multicolumn{2}{c}{Explained} & \multicolumn{2}{c}{Gain from $k-1 \to k$} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+$k$ & real & shuffled & real & shuffled \\
+\midrule
+2 & 0.300 & 0.123 & 0.300 & 0.123 \\
+3 & 0.410 & 0.210 & 0.110 & 0.086 \\
+4 & 0.473 & 0.284 & 0.063 & 0.074 \\
+5 & 0.518 & 0.346 & 0.046 & 0.062 \\
+6 & 0.554 & 0.396 & 0.036 & 0.050 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{clustering_real_vs_shuffled.png}
+\caption{Real vs.\ shuffled data: total fraction explained (left) and the gain from each added cluster (right).}
+\label{fig:shuffle}
+\end{figure}
+
+\draft{Interpret: 1$\to$2 gains 30\% vs.\ 12\% (strong two-group split); 2$\to$3 gains 11\% vs.\ 9\% (a little real structure); from 3$\to$4 on, real data gains no more than shuffled data. Strongest support for $k=2$, weaker for $k=3$, none for $k=4$.}
+
+\subsection{Stability across random starts}
+To compare two clusterings $a$ and $b$ whose cluster numbers are arbitrary, we use the best-match agreement
+\begin{equation}
+A(a,b) = \max_{\pi}\ \frac{1}{m}\sum_{i=1}^{m} \mathbf{1}\{\pi(a_i) = b_i\},
+\end{equation}
+where $\pi$ ranges over all relabelings of the clusters ($k! \le 24$ for $k\le 4$).
+
+\begin{table}[H]
+\centering
+\caption{Stability of $k$-means. Single starts: 200 runs of Lloyd's algorithm from one random start each.}
+\label{tab:stability}
+\begin{tabular}{crrr}
+\toprule
+$k$ & \shortstack{Single starts finding\\the best grouping} & \shortstack{Single starts within\\0.1\% of best $J$} & \shortstack{Best-of-50, worst agreement\\across 5 seeds} \\
+\midrule
+2 & 100\% & 100\% & 99.8\% \\
+3 & 26\%  & 62\%  & 99.8\% \\
+4 & 8\%   & 30\%  & 99.5\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\draft{$k=2$: every start finds the same split. $k=3,4$: many local minima with nearly the same $J$ but different groupings, so the data does not clearly prefer one. Best-of-50 removes the randomness from our reported results. Optionally include \texttt{clustering\_single\_start\_J.png} here or in an appendix.}
+
+\subsection{The groups}
+
+\begin{table}[H]
+\centering
+\caption{Cluster profiles: number of customers, median spending (m.u.), and channel counts. Channel was not used to form the clusters.}
+\label{tab:profiles}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llrrrrrrrrr}
+\toprule
+ & Cluster & $n$ & Fresh & Milk & Groc. & Froz. & Det.\_P. & Deli. & HoReCa & Retail \\
+\midrule
+$k=2$ & 0: Fresh-food buyers     & 251 & 10{,}290 & 1{,}860 & 2{,}406  & 2{,}234 & 325    & 750    & 244 & 7 \\
+      & 1: Packaged-goods buyers & 189 & 5{,}417  & 7{,}677 & 11{,}522 & 1{,}059 & 4{,}482 & 1{,}386 & 54 & 135 \\
+\midrule
+$k=3$ & 0: Fresh-food buyers     & 211 & 9{,}612  & 1{,}596 & 2{,}147  & 2{,}121 & 274    & 686    & 208 & 3 \\
+      & 1: Packaged specialists  & 81  & 1{,}454  & 6{,}264 & 10{,}487 & 388     & 4{,}196 & 436    & 33  & 48 \\
+      & 2: Big all-round buyers  & 148 & 12{,}166 & 7{,}146 & 9{,}880  & 2{,}019 & 3{,}350 & 1{,}988 & 57 & 91 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\draft{Describe $k=2$: matches channel for 86\% of customers (vs.\ 68\% baseline); about one in five HoReCa customers buy like shops. Region does not matter (each region splits roughly 60/40). Describe $k=3$: packaged-goods buyers split by whether they also buy fresh food. Mention $k=4$ in one or two sentences: splits fresh-food buyers into small (median total 14{,}066) and large (29{,}750), i.e.\ by size.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{clustering_profiles_k3.png}
+\caption{Median spending per category for the three clusters ($k=3$), log scale.}
+\label{fig:profiles}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{clustering_pca_view.png}
+\caption{Clusters for $k = 2, 3, 4$ drawn in the PC1--PC2 plane. Clusters were found in all six dimensions.}
+\label{fig:clusters-pca}
+\end{figure}
+
+\draft{$k=2$ cuts along PC1 (packaged goods), $k=3$ splits the right group along PC2 (fresh food), $k=4$ splits the left group by size. No clear gaps: clusters are regions of one continuous cloud.}
+
+\subsection{Sensitivity to preprocessing and outliers}
+\label{sec:sensitivity}
+
+\begin{table}[H]
+\centering
+\caption{Agreement $A$ between the main (log) clustering and clusterings made under other choices. ``Without outliers'' removes the 5 multi-category outliers and compares the remaining 435 customers.}
+\label{tab:sensitivity}
+\begin{tabular}{crrrl}
+\toprule
+$k$ & raw vs.\ log & mix vs.\ log & without outliers & Sizes (raw) \\
+\midrule
+2 & 68\% & 88\% & 99\% & 391, 49 \\
+3 & 63\% & 69\% & 98\% & 316, 111, 13 \\
+4 & 48\% & 47\% & 94\% & 311, 104, 15, 10 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\draft{$k=2$ survives outlier removal and the size-free mix version, so the split is about \emph{what} customers buy. Raw data gives a lopsided 391/49 split that just isolates giant customers. $k=3,4$ survive outliers but change a lot with preprocessing.}
+
+% =====================================================================
+\section{Results and Takeaways}
+% =====================================================================
+
+\subsection{Answer to the question}
+\draft{Customers form meaningful groups, mainly two: fresh-food buyers and packaged-goods buyers. List the evidence: gain over shuffled data, stability, robustness, 86\% channel match without using channel. A third group (specialists vs.\ big all-round buyers) is plausible but weaker; a fourth is not supported.}
+
+\subsection{What preprocessing taught us}
+\draft{The log transform is what lets spending \emph{patterns} show up; on the raw scale both PCA and $k$-means are driven by a few giant customers. The mix comparison shows the two-group split is mainly about composition, not size.}
+
+\subsection{Limitations}
+\draft{One distributor in one country; annual totals only (no time, no prices, no quantities); ``monetary units'' with no stated currency; $k$-means assumes roughly round, similar-sized clusters and the data has no clear gaps; the shuffled baseline tests against ``no structure at all'', not against other kinds of structure; the channel match is descriptive, not a prediction test; no causal claims.}
+
+\subsection{Possible extensions}
+\draft{Optional, 2--3 sentences. Example: methods from later in the course, or data with more detail per customer.}
+
+% =====================================================================
+\section*{Code and data availability}
+All code is in the repository
+\begin{center}\url{https://github.com/AlecAnghel/wholesale-customer-segmentation}\end{center}
+The notebooks are \texttt{notebooks/01\_eda.ipynb}, \texttt{02\_pca.ipynb}, \texttt{03\_clustering.ipynb}, with shared functions in \texttt{src/}. All random procedures use fixed seeds, so the results are reproducible.
+
+\begin{thebibliography}{9}
+\bibitem{uci}
+M.~G.~M.~S.~Cardoso. \emph{Wholesale customers} [Dataset]. UCI Machine Learning Repository, 2014.
+\url{https://archive.ics.uci.edu/dataset/292/wholesale+customers}
+
+\bibitem{numpy}
+C.~R.~Harris et al. Array programming with NumPy. \emph{Nature}, 585:357--362, 2020.
+
+\bibitem{pandas}
+The pandas development team. \emph{pandas}. \url{https://pandas.pydata.org}
+
+\bibitem{mpl}
+J.~D.~Hunter. Matplotlib: A 2D graphics environment. \emph{Computing in Science \& Engineering}, 9(3):90--95, 2007.
+
+\bibitem{sklearn}
+F.~Pedregosa et al. Scikit-learn: Machine learning in Python. \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011. (Used only to check our PCA.)
+
+\bibitem{course}
+M.~Chung. MATH 316 lecture notes: PCA (Lecture 5), SVD (Lecture 4), clustering. Emory University, Fall 2026.
+\end{thebibliography}
+
+\end{document}

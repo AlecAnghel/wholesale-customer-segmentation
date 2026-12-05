@@ -47,7 +47,7 @@ def prepare(df, method="log"):
     """
     Turn the raw spending columns into the matrix we analyze.
 
-    method="raw"  -> standardize the dollar amounts as they are.
+    method="raw"  -> standardize the raw spending amounts as they are.
     method="log"  -> take the log first, then standardize. (Main version.)
                      The log stops a few huge customers from dominating and
                      turns "twice as much" into the same step size everywhere.
